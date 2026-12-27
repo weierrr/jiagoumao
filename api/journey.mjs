@@ -1,3 +1,4 @@
+import { monitorJourney } from '../lib/journey-metrics.mjs'
 import { runInteractiveJourney } from '../lib/journey.mjs'
 
 export const config = { maxDuration: 60 }
@@ -28,6 +29,7 @@ export function createJourneyHandler(run = runInteractiveJourney, timeoutMs) {
     }
     active = true
     const start = Date.now()
+    const finish = monitorJourney()
     try {
       const limit = timeoutMs ?? (urls.length === 1 ? 48000 : 28000)
       const runs = await Promise.allSettled(urls.map((url, index) => runSample(run, url, limit, index)))
@@ -50,8 +52,8 @@ export function createJourneyHandler(run = runInteractiveJourney, timeoutMs) {
       return res.status(422).json({ error: error.message || '交互式购物流程诊断失败', stage: error.journeyStage || '', elapsedMs: error.journeyElapsedMs || null })
     } finally {
       active = false
-      if (process.env.VERCEL) console.info('journey_direct', {
-        samples: urls.length, durationMs: Date.now() - start, nodePeakKiB: process.resourceUsage().maxRSS
+      if (process.env.VERCEL || finish) console.info('journey_direct', {
+        samples: urls.length, durationMs: Date.now() - start, nodePeakKiB: process.resourceUsage().maxRSS, ...finish?.()
       })
     }
   }
