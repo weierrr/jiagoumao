@@ -1,5 +1,5 @@
 import { monitorJourney } from '../lib/journey-metrics.mjs'
-import { runInteractiveJourney } from '../lib/journey.mjs'
+import { journeyLock } from '../lib/journey-lock.mjs'
 
 export const config = { maxDuration: 60 }
 
@@ -19,9 +19,21 @@ function storeKey(input) {
   return url.hostname.replace(/\.$/, '').replace(/^www\./, '')
 }
 
+async function runInteractiveJourney(url, options) {
+  // Rejected requests must not load Chromium or Puppeteer on a cold instance.
+  const journey = await import('../lib/journey.mjs')
+  return journey.runInteractiveJourney(url, options)
+}
+
+function busy(res, duplicate) {
+  res.setHeader('retry-after', '5')
+  res.setHeader('x-journey-busy', duplicate ? 'duplicate' : 'capacity')
+  return res.status(429).json({ error: duplicate ? '这家店铺已有购买路径验证在进行。' : '购买路径验证服务繁忙，请稍后重试。' })
+}
+
 // Per warm instance: two independent single-product checks, or one multi-product batch.
 // Reserve all stores synchronously before starting any browser. Never queue a cart action.
-export function createJourneyHandler(run = runInteractiveJourney, timeoutMs) {
+export function createJourneyHandler(run = runInteractiveJourney, timeoutMs, acquire = null) {
   const active = new Set()
   let used = 0
   return async function handler(req, res) {
@@ -35,16 +47,24 @@ export function createJourneyHandler(run = runInteractiveJourney, timeoutMs) {
     if (stores.has('')) return res.status(400).json({ error: '请输入有效的 Shopify 店铺或商品 URL' })
     const duplicate = [...stores].some(key => active.has(key))
     const slots = urls.length > 1 ? 2 : 1
-    if (duplicate || used + slots > 2) {
-      res.setHeader('retry-after', '5')
-      res.setHeader('x-journey-busy', duplicate ? 'duplicate' : 'capacity')
-      return res.status(429).json({ error: duplicate ? '这家店铺已有购买路径验证在进行。' : '购买路径验证服务繁忙，请稍后重试。' })
-    }
+    if (duplicate || used + slots > 2) return busy(res, duplicate)
     const start = Date.now()
-    let finish
+    let finish, unlock, body, code
     for (const key of stores) active.add(key)
     used += slots
     try {
+      if (acquire) {
+        try {
+          unlock = await acquire(stores)
+        } catch {
+          console.warn('journey_lock_unavailable')
+          return res.status(503).json({ error: '暂时无法确认店铺验证状态，请稍后再试。' })
+        }
+        if (!unlock) {
+          if (process.env.VERCEL_ENV === 'preview') console.info('journey_shared_duplicate')
+          return busy(res, true)
+        }
+      }
       finish = monitorJourney()
       const limit = timeoutMs ?? (urls.length === 1 ? 48000 : 28000)
       const runs = await Promise.allSettled(urls.map((url, index) => runSample(run, url, limit, index)))
@@ -62,17 +82,24 @@ export function createJourneyHandler(run = runInteractiveJourney, timeoutMs) {
           : { url, status: 'failed', error: run.reason?.message || '该商品验证失败', stage: run.reason?.journeyStage || '未知阶段', elapsedMs: run.reason?.journeyElapsedMs || null }
       })
       const status = sampleRuns.every(sample => sample.status === 'completed') ? 'completed' : 'partial'
-      return res.status(200).json({ ...completed[0], status, findings, sampleCount: completed.length, sampleTotal: urls.length, sampleMatches, sampleRuns })
+      code = 200
+      body = { ...completed[0], status, findings, sampleCount: completed.length, sampleTotal: urls.length, sampleMatches, sampleRuns }
     } catch (error) {
-      return res.status(422).json({ error: error.message || '交互式购物流程诊断失败', stage: error.journeyStage || '', elapsedMs: error.journeyElapsedMs || null })
+      code = 422
+      body = { error: error.message || '交互式购物流程诊断失败', stage: error.journeyStage || '', elapsedMs: error.journeyElapsedMs || null }
     } finally {
+      if (unlock) {
+        try { await unlock() } catch { console.warn('journey_lock_release_deferred') }
+      }
       for (const key of stores) active.delete(key)
       used -= slots
-      if (process.env.VERCEL || finish) console.info('journey_direct', {
+      if (body && (process.env.VERCEL || finish)) console.info('journey_direct', {
         samples: urls.length, durationMs: Date.now() - start, nodePeakKiB: process.resourceUsage().maxRSS, ...finish?.()
       })
     }
+    // Vercel may freeze an invocation immediately after the response.
+    return res.status(code).json(body)
   }
 }
 
-export default createJourneyHandler()
+export default createJourneyHandler(runInteractiveJourney, undefined, journeyLock())
