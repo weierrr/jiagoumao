@@ -68,3 +68,17 @@ test('rendered cart dialog and goal require a visible transition', { skip: !proc
     await browser.close()
   }
 })
+
+test('a new drawer confirmation is distinct from the generic banner and the final shipping rate', () => {
+  for (const message of ['Free standard US shipping threshold reached', '已达到免邮门槛']) {
+    const after = snapshot(shipping, 'Cart 1 ' + shipping + ' ' + message)
+    const items = detectSignals(after, '加购后', snapshot(shipping), true)
+    const hint = find(items, 'free-shipping')
+    assert.equal(hint.proof, 'threshold-reached')
+    assert.equal(hint.evidence, message)
+    assert.match(hint.interactionLevel, /实际运费待核对/)
+    assert.equal(find(items, 'cart-progress'), undefined)
+    assert.equal(find(detectSignals(after, '加购后', snapshot(message), true), 'free-shipping').proof, undefined)
+    assert.equal(find(detectSignals(after, '加购后', snapshot(shipping), false), 'free-shipping').proof, undefined)
+  }
+})
