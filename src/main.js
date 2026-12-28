@@ -754,7 +754,7 @@ function journeyTemplate() {
   return `<section class="journey-panel">
     <div class="journey-heading"><div><p class="eyebrow">REAL BROWSER / INTERACTIVE VERIFICATION</p><h2>购买路径验证结果</h2><p>在独立匿名会话中尝试选规格、加购和进入结账入口，记录完成情况与阻力；不会填写个人信息或提交订单。</p></div><div class="journey-meta"><strong>${Math.round((journey.durationMs || 0) / 1000)}s</strong><span>${escapeHtml(journey.engine)}</span></div></div>
     <div class="journey-steps">${journey.steps.map((step,index)=>`<article class="journey-step ${step.status}"><div><b>0${index+1}</b><span class="journey-status ${step.status}">${statusText[step.status] || step.status}</span></div><h3>${escapeHtml(step.label)}</h3><p>${escapeHtml(step.evidence)}</p>${step.url ? `<a href="${escapeHtml(step.url)}" target="_blank" rel="noopener">${escapeHtml(new URL(step.url).hostname + new URL(step.url).pathname)}</a>` : ''}</article>`).join('')}</div>
-    ${journey.findings?.length ? `<div class="journey-findings"><strong>交互命中的策略</strong><div>${journey.findings.map(item=>`<span><b>${escapeHtml(item.name)}</b>${escapeHtml(item.step)} · ${item.confidence}%</span>`).join('')}</div></div>` : ''}
+    ${journey.findings?.length ? `<div class="journey-findings"><strong>购买路径中的观察</strong><div>${journey.findings.map(item=>`<span><b>${escapeHtml(item.name)}</b>${escapeHtml(item.step)} · ${item.proof ? '已验证' : '有线索'}</span>`).join('')}</div></div>` : ''}
     ${journey.sampleRuns?.length > 1 ? `<div class="journey-samples"><strong>代表商品验证</strong><div>${journey.sampleRuns.map(item => item.status === 'failed' ? `<span class="is-failed">验证失败 · ${escapeHtml(item.stage || '未知阶段')} · ${escapeHtml(item.error || '未完成')}</span>` : `<span>已完成 · ${escapeHtml(item.product?.title || '代表商品')}</span>`).join('')}</div></div>` : ''}
     <div class="journey-boundary"><strong>本次实验边界</strong><span>${escapeHtml(journey.boundary)}</span></div>
   </section>`
@@ -821,7 +821,10 @@ function applyJourney(journey) {
       const step = (journey.steps || []).find(item => item.evidence?.includes(finding.evidence) || item.label?.includes(finding.step) || finding.step?.includes(item.label))
       const sampleTotal = journey.sampleTotal || journey.sampleCount || 1
       const sampleHits = sampleMatches.get(strategy.id) || 1
-      return { ...strategy, status:'已验证', evidenceLevel:'强证据', confidence:finding.confidence, evidenceTypes:['真实行为','页面文案'], coverage:[finding.step], sampleHits, sampleTotal, evidence:`交互验证 · ${finding.step}：${finding.evidence}`, sourceStep:finding.step, sourceEvidence:finding.evidence, sourceUrl:step?.url || state.sourceUrl }
+      const verified = !!finding.proof
+      return { ...strategy, status:verified ? '已验证' : '有线索', evidenceLevel:verified ? '强证据' : '中证据',
+        confidence:finding.confidence, evidenceTypes:verified ? ['真实行为','页面文案'] : ['页面文案'],
+        coverage:[finding.step], sampleHits, sampleTotal, evidence:`${verified ? '交互验证' : '页面线索'} · ${finding.step}：${finding.evidence}`, sourceStep:finding.step, sourceEvidence:finding.evidence, sourceUrl:step?.url || state.sourceUrl }
     }
     const reason = unconfirmed.get(strategy.id)
     if (reason) return { ...strategy, status:'无法确认', evidenceLevel:'无法确认', confidence:35, evidence:reason }

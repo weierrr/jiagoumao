@@ -1,3 +1,4 @@
+import { strongestFindings } from '../lib/journey-evidence.mjs'
 import { monitorJourney } from '../lib/journey-metrics.mjs'
 import { journeyLock } from '../lib/journey-lock.mjs'
 
@@ -73,7 +74,7 @@ export function createJourneyHandler(run = runInteractiveJourney, timeoutMs, acq
         const reason = runs.find(run => run.status === 'rejected')?.reason
         throw reason || new Error('交互式购物流程诊断失败')
       }
-      const findings = [...new Map(completed.flatMap(run => run.findings || []).map(item => [item.id, item])).values()]
+      const findings = strongestFindings(completed.flatMap(run => run.findings || []))
       const sampleMatches = findings.map(item => ({ id: item.id, samples: completed.filter(run => (run.findings || []).some(found => found.id === item.id)).length }))
       const sampleRuns = urls.map((url, index) => {
         const run = runs[index]
