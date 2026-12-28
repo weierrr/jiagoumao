@@ -13,9 +13,17 @@ async function runSample(run, url, ms, index) {
   }
 }
 
-// One batch per warm function instance. Separate instances scale independently.
+function storeKey(input) {
+  const url = URL.parse(input)
+  if (!url || !['http:', 'https:'].includes(url.protocol)) return ''
+  return url.hostname.replace(/\.$/, '').replace(/^www\./, '')
+}
+
+// Per warm instance: two independent single-product checks, or one multi-product batch.
+// Reserve all stores synchronously before starting any browser. Never queue a cart action.
 export function createJourneyHandler(run = runInteractiveJourney, timeoutMs) {
-  let active = false
+  const active = new Set()
+  let used = 0
   return async function handler(req, res) {
     res.setHeader('cache-control', 'no-store')
     const input = Array.isArray(req.query?.url) ? req.query.url[0] : req.query?.url
@@ -23,14 +31,21 @@ export function createJourneyHandler(run = runInteractiveJourney, timeoutMs) {
     if (!input || input.length > 2048 || !urls.length || urls.some(url => url.length > 2048)) {
       return res.status(400).json({ error: '请输入有效的 Shopify 店铺或商品 URL' })
     }
-    if (active) {
+    const stores = new Set(urls.map(storeKey))
+    if (stores.has('')) return res.status(400).json({ error: '请输入有效的 Shopify 店铺或商品 URL' })
+    const duplicate = [...stores].some(key => active.has(key))
+    const slots = urls.length > 1 ? 2 : 1
+    if (duplicate || used + slots > 2) {
       res.setHeader('retry-after', '5')
-      return res.status(429).json({ error: '购买路径验证服务繁忙，请稍后重试。' })
+      res.setHeader('x-journey-busy', duplicate ? 'duplicate' : 'capacity')
+      return res.status(429).json({ error: duplicate ? '这家店铺已有购买路径验证在进行。' : '购买路径验证服务繁忙，请稍后重试。' })
     }
-    active = true
     const start = Date.now()
-    const finish = monitorJourney()
+    let finish
+    for (const key of stores) active.add(key)
+    used += slots
     try {
+      finish = monitorJourney()
       const limit = timeoutMs ?? (urls.length === 1 ? 48000 : 28000)
       const runs = await Promise.allSettled(urls.map((url, index) => runSample(run, url, limit, index)))
       const completed = runs.filter(run => run.status === 'fulfilled').map(run => run.value)
@@ -51,7 +66,8 @@ export function createJourneyHandler(run = runInteractiveJourney, timeoutMs) {
     } catch (error) {
       return res.status(422).json({ error: error.message || '交互式购物流程诊断失败', stage: error.journeyStage || '', elapsedMs: error.journeyElapsedMs || null })
     } finally {
-      active = false
+      for (const key of stores) active.delete(key)
+      used -= slots
       if (process.env.VERCEL || finish) console.info('journey_direct', {
         samples: urls.length, durationMs: Date.now() - start, nodePeakKiB: process.resourceUsage().maxRSS, ...finish?.()
       })

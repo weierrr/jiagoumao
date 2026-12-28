@@ -93,3 +93,63 @@ test('merchandise sampling excludes protection while retaining service-only stor
   assert.deepEqual(merchandiseProducts([service, lamp]), [lamp])
   assert.deepEqual(merchandiseProducts([service]), [service])
 })
+
+test('two stores can run concurrently, release independently and never replay', async () => {
+  const a = Promise.withResolvers(), b = Promise.withResolvers()
+  const other = 'https://second.example/products/lamp'
+  const third = 'https://third.example'
+  const calls = []
+  const handler = createJourneyHandler(async url => {
+    calls.push(url)
+    if (url === lamp) await a.promise
+    if (url === other) await b.promise
+    return success
+  })
+  const first = call(handler)
+  const second = call(handler, other)
+  assert.deepEqual(calls, [lamp, other])
+  for (const [url, reason] of [['http://WWW.FIXTURE.example./products/b?x=1', 'duplicate'], [third, 'capacity']]) {
+    const busy = await call(handler, url)
+    assert.equal(busy.code, 429)
+    assert.equal(busy.headers['x-journey-busy'], reason)
+    assert.equal(busy.headers['retry-after'], '5')
+  }
+  a.resolve()
+  assert.equal((await first).code, 200)
+  assert.equal((await call(handler, other)).code, 429)
+  assert.equal((await call(handler, third)).code, 200)
+  b.resolve()
+  assert.equal((await second).code, 200)
+  assert.deepEqual(calls, [lamp, other, third])
+})
+
+test('a multi-product batch reserves all its stores exclusively until every sample settles', async () => {
+  const done = Promise.withResolvers()
+  const urls = [lamp, lamp+'2', 'https://second.example/item']
+  const seen = []
+  const handler = createJourneyHandler(async url => {
+    seen.push(url)
+    if (url === lamp) await done.promise
+    return success
+  })
+  const batch = call(handler, urls.join('|'))
+  assert.deepEqual(seen, urls)
+  assert.equal((await call(handler, 'https://second.example')).headers['x-journey-busy'], 'duplicate')
+  assert.equal((await call(handler, 'https://third.example')).code, 429)
+  assert.deepEqual(seen, urls)
+  done.resolve()
+  assert.equal((await batch).code, 200)
+  assert.equal((await call(handler, 'https://third.example')).code, 200)
+})
+
+test('invalid or capacity-blocked batches never start any sample', async () => {
+  const pending = Promise.withResolvers()
+  const seen = []
+  const handler = createJourneyHandler(async url => { seen.push(url); await pending.promise; return success })
+  assert.equal((await call(handler, lamp+'|bad')).code, 400)
+  const first = call(handler)
+  assert.equal((await call(handler, 'https://other.example/a|https://other.example/b')).code, 429)
+  pending.resolve()
+  await first
+  assert.deepEqual(seen, [lamp])
+})
