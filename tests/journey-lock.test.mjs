@@ -130,3 +130,30 @@ test('sample cost counts distinct URLs, even on one store, and includes failed a
   assert.equal(commands[0][2], '5')
   assert.deepEqual(commands[0].slice(-2), ['3','7'])
 })
+
+test('production requires scoped credentials and explicit budget, no mixed scopes', async () => {
+  const prod = {
+    VERCEL_ENV: 'production', JOURNEY_PRODUCTION_REDIS_URL: 'https://production.upstash.io',
+    JOURNEY_PRODUCTION_REDIS_TOKEN: 'offline', JOURNEY_DAILY_LIMIT: '1'
+  }
+  const offline = () => assert.fail('unexpected network')
+  for (const config of [{ ...env, VERCEL_ENV: 'production' }, { ...env, ...prod },
+    { ...prod, ...env }, { ...prod, VERCEL_ENV: undefined, VERCEL: '1' },
+    { ...env, VERCEL_ENV: undefined, NODE_ENV: 'production' }]) {
+    assert.equal(await journeyLock(config, offline)(['a.example']), 'paused')
+  }
+  for (const key of ['JOURNEY_PRODUCTION_REDIS_URL','JOURNEY_PRODUCTION_REDIS_TOKEN','JOURNEY_DAILY_LIMIT']) {
+    await assert.rejects(journeyLock({ ...prod, [key]: undefined }, offline)(['a.example']), /Lock unavailable/)
+  }
+  const commands = []
+  const acquire = journeyLock(prod, async (_, options) => {
+    commands.push(JSON.parse(options.body))
+    return Response.json({ result: 1 })
+  })
+  await (await acquire(['a.example']))()
+  assert.equal(commands[0][2], '6')
+  assert.equal(commands[0][8], 'journey:{production}:approved-host')
+  assert.equal(commands[0].at(-1), 'production.upstash.io')
+  assert.equal(commands[1][2], '5')
+  assert.deepEqual(commands[1].slice(3,8), commands[0].slice(3,8))
+})

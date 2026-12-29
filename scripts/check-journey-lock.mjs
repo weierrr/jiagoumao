@@ -16,7 +16,9 @@ const transport = async (_, options) => {
 }
 let now = Date.parse('2026-12-29T15:59:00Z')
 const instance = (stage = 'preview', limit = '30') => journeyLock({
-  ...config, VERCEL_ENV: stage, JOURNEY_DAILY_LIMIT: limit
+  ...(stage === 'production' ? {
+    JOURNEY_PRODUCTION_REDIS_URL: config.JOURNEY_REDIS_URL, JOURNEY_PRODUCTION_REDIS_TOKEN: 'offline'
+  } : config), VERCEL_ENV: stage, JOURNEY_DAILY_LIMIT: limit
 }, transport, () => now)
 const acquire = instance()
 docker('run', '--pull=never', '--rm', '-d', '--network', 'none', '--memory', '64m',
@@ -49,7 +51,18 @@ try {
   const left = instance('production', '4'), right = instance('production', '4')
   const counter = 'journey:{production}:daily:2026-12-29'
   const flag = 'journey:{production}:paused'
+  const binding = 'journey:{production}:approved-host'
+  assert.equal(await left([a]), 'paused')
+  redis('SET', binding, 'wrong.upstash.io')
+  assert.equal(await right([a]), 'paused')
+  redis('SET', binding, 'fixture.upstash.io', 'EX', '600')
+  assert.equal(await left([a]), 'paused')
+  assert.equal(redis('EXISTS', counter), '0')
+  redis('SET', binding, 'fixture.upstash.io')
   const running = await left([a])
+  redis('DEL', binding)
+  assert.equal(await right([b]), 'paused')
+  redis('SET', binding, 'fixture.upstash.io')
   redis('SET', flag, '1')
   assert.equal(await right([b]), 'paused')
   await running()
@@ -73,6 +86,8 @@ try {
   await tomorrow()
   assert.equal(redis('GET', 'journey:{production}:daily:2026-12-30'), '3')
   assert.equal(redis('GET', counter), '4')
+  assert.equal(redis('GET', binding), 'fixture.upstash.io')
+  redis('DEL', binding)
   assert.equal(redis('DBSIZE'), '3')
   console.log('PASS Redis: global capacity, pause/drain, isolation, daily sample budget and Beijing midnight')
   console.log('PASS Redis: atomic batch, TTL, independent stores, owner-only release')
