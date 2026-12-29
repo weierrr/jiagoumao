@@ -59,6 +59,10 @@ api/journey.mjs 与独立 Node 服务的购买验证共用此入口。Vercel 实
 
 运行 `node --test tests/journey-*.test.mjs` 和 `npm run build`。已有 Docker 和本地 redis:6-alpine 镜像时另跑 `node scripts/check-journey-lock.mjs`，会创建断网临时容器并在结束时停止。验收需同时检查不同实例只加购一次、异店并行和五步结果。未批准生产配置前不要切换。
 
+### REL-02 · 单次 Redis 命令核算
+
+在已有 redis:6-alpine 缓存的 Docker 环境运行 `node scripts/check-journey-cost.mjs`。仅在断网临时容器观察模拟店请求。按 [Upstash Lua 计费说明](https://upstash.com/docs/redis/overall/billing)，外层 EVAL 和内部调用分别计数。单店单商品正常申请 12、释放 6，合计 18 条。Preview 同场景 16 条。重复、暂停、日限额拒绝分别为 5、4、6 条，按触发的实际路径计费。仅统计锁层，不覆盖多商品批次、存储和浏览器 CPU。2026-12-29 本地对照，去掉并发名额扫描中对主机标记的重复查询，独立主机校验保留。无生产配置变更。
+
 ### REL-02 · 只读回退包
 
 增长漏斗向新版购买接口只传单个 guardedUrl，不能与 url 或 urls 混用。老版依赖 url，在请求缺失时会先返回 400，不会调度 Worker。原生加购猫仍支持原有单店和批量参数，二者与新参数都必须经过同一准入逻辑。
