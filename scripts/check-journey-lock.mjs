@@ -9,11 +9,16 @@ const docker = (...args) => execFileSync('docker', args, { encoding: 'utf8', tim
 const redis = (...args) => docker('exec', name, 'redis-cli', '--raw', ...args)
 const config = { JOURNEY_REDIS_URL: 'https://fixture.upstash.io', JOURNEY_REDIS_TOKEN: 'offline' }
 let key
-const acquire = journeyLock(config, async (_, options) => {
+const transport = async (_, options) => {
   const command = JSON.parse(options.body)
   key = command[3]
   return Response.json({ result: Number(redis(...command)) })
-})
+}
+let now = Date.parse('2026-12-29T15:59:00Z')
+const instance = (stage = 'preview', limit = '30') => journeyLock({
+  ...config, VERCEL_ENV: stage, JOURNEY_DAILY_LIMIT: limit
+}, transport, () => now)
+const acquire = instance()
 docker('run', '--pull=never', '--rm', '-d', '--network', 'none', '--memory', '64m',
   '--name', name, 'redis:6-alpine', 'redis-server', '--save', '', '--appendonly', 'no')
 try {
@@ -24,9 +29,11 @@ try {
   assert.ok(ttl > 60 && ttl <= 90)
   assert.equal(await acquire([b, a]), null)
   const other = await acquire([b])
-  assert.equal(redis('DBSIZE'), '2')
+  assert.equal(redis('GET', 'journey:{preview}:daily:2026-12-29'), '2')
+  assert.equal(await instance()(['c.example']), 'capacity')
   // Simulate expiry after a function is killed. Its late cleanup cannot delete the new owner.
   redis('PEXPIRE', first, '1')
+  redis('PEXPIRE', 'journey:{preview}:slot:1', '1')
   await new Promise(resolve => setTimeout(resolve, 20))
   const current = await acquire([a])
   await assert.rejects(old(), /ownership/)
@@ -36,7 +43,38 @@ try {
   const batch = await acquire([a, b])
   assert.equal(await acquire([b]), null)
   await batch()
-  assert.equal(redis('DBSIZE'), '0')
+  assert.equal(redis('DBSIZE'), '1') // only the counter
+  assert.equal(redis('GET', 'journey:{preview}:daily:2026-12-29'), '5')
+  assert.ok(Number(redis('TTL', 'journey:{preview}:daily:2026-12-29')) > 86400)
+  const left = instance('production', '4'), right = instance('production', '4')
+  const counter = 'journey:{production}:daily:2026-12-29'
+  const flag = 'journey:{production}:paused'
+  const running = await left([a])
+  redis('SET', flag, '1')
+  assert.equal(await right([b]), 'paused')
+  await running()
+  assert.equal(redis('GET', counter), '1')
+  assert.equal(redis('GET', flag), '1')
+  const isolated = await acquire([a])
+  redis('DEL', flag)
+  const parallel = await right([a])
+  assert.equal(await left([b], 2), 'capacity')
+  assert.equal(redis('GET', counter), '2')
+  await parallel()
+  await isolated()
+  assert.equal(await left([b], 3), 'daily')
+  const last = await right([b], 2)
+  await last()
+  assert.equal(await left([a]), 'daily')
+  assert.equal(redis('GET', counter), '4')
+  now += 60000
+  const tomorrow = await left([b], 3)
+  assert.equal(await right([a]), 'capacity')
+  await tomorrow()
+  assert.equal(redis('GET', 'journey:{production}:daily:2026-12-30'), '3')
+  assert.equal(redis('GET', counter), '4')
+  assert.equal(redis('DBSIZE'), '3')
+  console.log('PASS Redis: global capacity, pause/drain, isolation, daily sample budget and Beijing midnight')
   console.log('PASS Redis: atomic batch, TTL, independent stores, owner-only release')
 } finally {
   docker('stop', name)

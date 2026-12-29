@@ -6,7 +6,7 @@ import { extname, join, normalize } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { lookup } from 'node:dns/promises'
 import { createServer as createViteServer } from 'vite'
-import { runInteractiveJourney } from './lib/journey.mjs'
+import journeyHandler from './api/journey.mjs'
 
 const PORT = Number(process.env.PORT || 5190)
 const production = process.env.NODE_ENV === 'production'
@@ -274,12 +274,11 @@ async function startServer() {
 const vite = production ? null : await createViteServer({ server: { middlewareMode: true, headers: { 'Cache-Control': 'no-store' }, hmr: { port: PORT + 20000 } }, appType: 'spa' })
 const server = http.createServer(async (req, res) => {
   if (req.url?.startsWith('/api/journey')) {
-    try {
-      const input = new URL(req.url, `http://${req.headers.host}`).searchParams.get('url')
-      if (!input || input.length > 2048) return sendJson(res, 400, { error:'请输入有效的 Shopify 店铺或商品 URL' })
-      sendJson(res, 200, await runInteractiveJourney(input))
-    } catch (error) { sendJson(res, 422, { error:error.message || '交互式购物流程诊断失败' }) }
-    return
+    const query = Object.fromEntries(new URL(req.url, 'http://localhost').searchParams)
+    return journeyHandler({ query }, {
+      setHeader: (key, value) => res.setHeader(key, value),
+      status: code => ({ json: body => sendJson(res, code, body) })
+    })
   }
   if (req.url?.startsWith('/api/analyze')) {
     try {

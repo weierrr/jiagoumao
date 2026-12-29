@@ -27,7 +27,9 @@ test('reserve before dispatch, preserve busy contract across independent handler
     assert.ok(request.signal)
     const cmd = JSON.parse(request.body)
     assert.equal(cmd[0], 'EVAL')
-    assert.equal(cmd[2], '1')
+    assert.equal(cmd[2], '5')
+    assert.equal(cmd[4], 'journey:{preview}:paused')
+    assert.match(cmd[5], /^journey:\{preview\}:daily:\d{4}-\d{2}-\d{2}$/)
     assert.ok(!request.body.includes('fixture'))
     commands.push(cmd)
     if (commands.length === 3) await closing.promise
@@ -47,7 +49,7 @@ test('reserve before dispatch, preserve busy contract across independent handler
   assert.equal(busy.headers['retry-after'], '5')
   assert.equal(launches, 1)
   assert.equal(commands[0][3], commands[1][3])
-  assert.notEqual(commands[0][4], commands[1][4])
+  assert.notEqual(commands[0].at(-3), commands[1].at(-3))
   hold.resolve()
   await new Promise(resolve => setImmediate(resolve))
   assert.equal(commands.length, 3)
@@ -92,4 +94,39 @@ test('failed browser releases after cleanup, failed unlock never replays a compl
   assert.equal((await invoke(check)).code, 200)
   assert.equal(launches, 2)
   assert.equal(releases, 2)
+})
+
+test('pause, daily limit and global capacity stop before dispatch and do not replay', async () => {
+  let runs = 0
+  const run = async () => { runs++; return success }
+  const off = journeyLock({ JOURNEY_DISABLED: '1' }, () => assert.fail('no Redis when disabled'))
+  assert.equal((await invoke(createJourneyHandler(run, 1000, off))).code, 503)
+  for (const [result, reason, status] of [[-2, 'paused', 503], [-3, 'daily', 429], [-1, 'capacity', 429]]) {
+    const lock = journeyLock(env, async () => Response.json({ result }))
+    const response = await invoke(createJourneyHandler(run, 1000, lock))
+    assert.equal(response.code, status)
+    assert.equal(response.headers['x-journey-busy'], reason)
+    if (reason === 'daily') assert.ok(Number(response.headers['retry-after']) > 0 && Number(response.headers['retry-after']) <= 86400)
+  }
+  assert.equal(runs, 0)
+})
+
+test('invalid quota and unconfigured production cannot start an unmetered browser', async () => {
+  for (const opts of [{ NODE_ENV: 'production' }, { ...env, JOURNEY_DAILY_LIMIT: '0' }, { ...env, JOURNEY_DAILY_LIMIT: 'x' }]) {
+    await assert.rejects(journeyLock(opts, () => assert.fail('invalid config'))(['a.example']), /Lock unavailable/)
+  }
+})
+
+test('sample cost counts distinct URLs, even on one store, and includes failed attempts', async () => {
+  const commands = []
+  const lock = journeyLock({ ...env, JOURNEY_DAILY_LIMIT: '7' }, async (_, request) => {
+    commands.push(JSON.parse(request.body))
+    return Response.json({ result: 1 })
+  })
+  const handler = createJourneyHandler(async () => { throw Error('unavailable') }, 1000, lock)
+  const reply = await invoke(handler, [lamp, lamp, lamp+'2', lamp+'3'].join('|'))
+  assert.equal(reply.code, 422)
+  assert.equal(commands.length, 2)
+  assert.equal(commands[0][2], '5')
+  assert.deepEqual(commands[0].slice(-2), ['3','7'])
 })

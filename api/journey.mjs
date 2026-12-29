@@ -56,7 +56,17 @@ export function createJourneyHandler(run = runInteractiveJourney, timeoutMs, acq
     try {
       if (acquire) {
         try {
-          unlock = await acquire(stores)
+          const admission = await acquire(stores, urls.length)
+          if (admission === 'capacity') return busy(res, false)
+          if (admission === 'paused' || admission === 'daily') {
+            res.setHeader('x-journey-busy', admission)
+            if (admission === 'paused') return res.status(503).json({ error: '购买路径验证已暂停。' })
+            const remaining = 86400000 - (Date.now() + 8 * 3600000) % 86400000
+            res.setHeader('retry-after', String(Math.ceil(remaining / 1000)))
+            return res.status(429).json({ error: '今日购买路径验证额度不足，北京时间次日零点恢复。' })
+          }
+          if (admission !== null && typeof admission !== 'function') throw Error('Invalid admission')
+          unlock = admission
         } catch {
           console.warn('journey_lock_unavailable')
           return res.status(503).json({ error: '暂时无法确认店铺验证状态，请稍后再试。' })
