@@ -56,3 +56,11 @@ api/journey.mjs 与独立 Node 服务的购买验证共用此入口。Vercel 实
 - 本轮隔离验证通过 22 项 journey 测试、Redis 6 容器与 Vite 构建。另一个跨项目用例 tests/formwink-cart.test.mjs 因缺少相邻的 formwink-retro-preview/assets/formwink-cart.js 未运行成功。未改动该测试，未调整托管环境。
 
 运行 `node --test tests/journey-*.test.mjs` 和 `npm run build`。已有 Docker 和本地 redis:6-alpine 镜像时另跑 `node scripts/check-journey-lock.mjs`，会创建断网临时容器并在结束时停止。验收需同时检查不同实例只加购一次、异店并行和五步结果。未批准生产配置前不要切换。
+
+### REL-02 · 只读回退包
+
+增长漏斗向新版购买接口只传单个 guardedUrl，不能与 url 或 urls 混用。老版依赖 url，在请求缺失时会先返回 400，不会调度 Worker。原生加购猫仍支持原有单店和批量参数，二者与新参数都必须经过同一准入逻辑。
+
+使用 `bash scripts/export-readonly.sh` 从当前已审核的 HEAD 在本机临时目录生成独立的只读源码。此命令不读取本地环境文件，不改原树，不联网或部署。沿用分析接口和站点，购买处理文件仅返回 503 paused，不包含 Worker 入口和购买执行库。只用于 Vercel Web 应用，不是 Worker 发布包。生产变更需单独批准。
+
+安全顺序为先暂停、排空并保持只读。如必须撤回上游，优先使用已验证的只读包，禁止直接恢复旧 Worker 版本。切换前在入口外层阻断 /api/journey 和 /jiagoumao/api/journey（含尾斜杠），覆盖各域名与仍可访问的旧部署。单独测试直连、改写路径和网关均无法启动购买，同时 /api/analyze 仍可用。不能确认入口保护时保持新版暂停。部署回退不能替代独立数据库或撤销在途任务。

@@ -153,3 +153,36 @@ test('invalid or capacity-blocked batches never start any sample', async () => {
   await first
   assert.deepEqual(seen, [lamp])
 })
+
+test('guarded single-store requests cannot be mixed with legacy or batch inputs', async () => {
+  let attempts = 0, launches = 0
+  const run = createJourneyHandler(async url => {
+    assert.equal(url, lamp)
+    launches++
+    return success
+  }, 1000, async () => { attempts++; return async () => {} })
+  function request(query) {
+    return run({ query }, { setHeader() {}, status(code) { return { json() { return code } } } })
+  }
+  for (const query of [{ guardedUrl: [lamp] }, { guardedUrl: lamp, url: lamp },
+    { guardedUrl: lamp, urls: lamp }, { guardedUrl: lamp + '|' + lamp }, { guardedUrl: '' }]) {
+    assert.equal(await request(query), 400)
+  }
+  assert.equal(attempts, 0)
+  assert.equal(await request({ guardedUrl: lamp }), 200)
+  assert.equal(attempts, 1)
+  assert.equal(launches, 1)
+})
+
+test('read-only artifact rejects every journey input before starting any work', async () => {
+  const { default: paused } = await import('../scripts/readonly-journey.mjs')
+  for (const query of [{ url: lamp }, { guardedUrl: lamp }, { url: lamp, urls: lamp+'|'+lamp }, {}]) {
+    const headers = {}
+    const status = paused({ query }, {
+      setHeader(k, v) { headers[k] = v },
+      status(code) { return { json() { return code } } }
+    })
+    assert.equal(status, 503)
+    assert.deepEqual(headers, { 'cache-control': 'no-store', 'x-journey-busy': 'paused' })
+  }
+})

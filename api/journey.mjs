@@ -39,7 +39,13 @@ export function createJourneyHandler(run = runInteractiveJourney, timeoutMs, acq
   let used = 0
   return async function handler(req, res) {
     res.setHeader('cache-control', 'no-store')
-    const input = Array.isArray(req.query?.url) ? req.query.url[0] : req.query?.url
+    // The funnel uses a single-store contract that old Worker handlers cannot dispatch.
+    const guarded = req.query?.guardedUrl
+    if (guarded !== undefined && (typeof guarded !== 'string' || guarded.includes('|') ||
+        req.query.url !== undefined || req.query.urls !== undefined)) {
+      return res.status(400).json({ error: '购买验证参数冲突。' })
+    }
+    const input = guarded ?? (Array.isArray(req.query?.url) ? req.query.url[0] : req.query?.url)
     const urls = [...new Set(String(req.query?.urls || input || '').split('|').map(value => value.trim()).filter(Boolean))].slice(0, 3)
     if (!input || input.length > 2048 || !urls.length || urls.some(url => url.length > 2048)) {
       return res.status(400).json({ error: '请输入有效的 Shopify 店铺或商品 URL' })
