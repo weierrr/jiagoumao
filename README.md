@@ -17,6 +17,19 @@ npm run build
 
 项目会读取公开可访问的 Shopify 店铺或商品页面，输出客单价策略线索、证据出处和可执行的增长建议。
 
+## REL-02 · 购买验证冷启动（开发候选）
+
+在 Linux x64 的独立构建目录里运行。使用锁文件已有的 Chromium，无需下载另一版浏览器。
+
+```bash
+node scripts/prepare-journey.mjs
+VERCEL=1 node --test tests/journey-runtime.test.mjs
+```
+
+脚本将可执行文件解压、校验后原子写入 `.journey/chromium.bin`。每次打包都须重新生成，失败即中止。产物仅供服务端，不提交、不开静态访问。冒烟测试使用本机空白页，对话框可点击才通过。开发机 Chrome、指定路径与原有独立服务优先级不变。无预处理产物的旧包仍走 Chromium 默认加载。新路径将文件复制到临时目录，与图形库放在一起，每次验证照常新开、关闭独立浏览器。
+
+当前默认构建尚未接入预处理。获准后仅在受保护 Preview 试装，核实函数包含新文件及 fonts、swiftshader、al2023 三个 tar.br，排除 chromium.br，检查解包大小及最终路由。两份主文件同时打包会超限。回退使用原构建和原始压缩包，不能只删除新文件。门禁仍需双端实际 Active CPU 对账，沙箱计时只用于比较。
+
 ## CHECK-02 · Vercel 购买路径防重
 
 api/journey.mjs 与独立 Node 服务的购买验证共用此入口。Vercel 实例共用本环境专用的 Upstash Redis，服务端设置 JOURNEY_REDIS_URL（HTTPS REST 根地址）和 JOURNEY_REDIS_TOKEN（可写）。本轮仅批准免费 Preview。不要将密钥写入代码、客户端或日志。无配置的本机开发测试只使用进程内限制。独立 Node 生产运行也要求共享锁。Vercel 缺配置、超时或响应异常时返回 503，不启动浏览器。临时库过期后也会拒绝执行。
