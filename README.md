@@ -28,7 +28,7 @@ VERCEL=1 node --test tests/journey-runtime.test.mjs
 
 脚本将可执行文件解压、校验后原子写入 `.journey/chromium.bin`。每次打包都须重新生成，失败即中止。产物仅供服务端，不提交、不开静态访问。冒烟测试使用本机空白页，对话框可点击才通过。开发机 Chrome、指定路径与原有独立服务优先级不变。无预处理产物的旧包仍走 Chromium 默认加载。新路径将文件复制到临时目录，与图形库放在一起，每次验证照常新开、关闭独立浏览器。
 
-当前默认构建尚未接入预处理。获准后仅在受保护 Preview 试装，核实函数包含新文件及 fonts、swiftshader、al2023 三个 tar.br，排除 chromium.br，检查解包大小及最终路由。两份主文件同时打包会超限。回退使用原构建和原始压缩包，不能只删除新文件。门禁仍需双端实际 Active CPU 对账，沙箱计时只用于比较。
+开发分支的 vercel.json 仅供受保护 Preview 验收。构建先生成 .journey/chromium.bin，再构建前端。购买验证函数包含新文件及 fonts、swiftshader、al2023 三个 tar.br，排除 chromium.br。检查实际部署大小与静态资源隔离后再考虑发布。两份主文件同时打包会超限。回退使用原构建和原始压缩包，不能只删除新文件。门禁仍需双端实际 Active CPU 对账，沙箱计时只用于比较。
 
 ## CHECK-02 · Vercel 购买路径防重
 
