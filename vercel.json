@@ -4,8 +4,8 @@
   "functions": {
     "api/journey.mjs": {
       "maxDuration": 60,
-      "includeFiles": "{.journey/chromium.bin,node_modules/@sparticuz/chromium/bin/*.tar.br}",
-      "excludeFiles": "node_modules/@sparticuz/chromium/bin/chromium.br"
+      "includeFiles": ".journey/runtime/**",
+      "excludeFiles": "node_modules/@sparticuz/chromium/bin/*.br"
     }
   },
   "rewrites": [

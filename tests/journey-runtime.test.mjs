@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { brotliCompressSync } from 'node:zlib'
@@ -50,14 +50,53 @@ test('missing runtime libraries stop launch and leave no executable', async t =>
   assert.deepEqual(await readdir(directory), ['chromium.br'])
 })
 
+async function packaged(t) {
+  const { directory, source } = await fixture(t)
+  const runtime = join(directory, '.journey', 'runtime')
+  for (const name of ['fonts', 'al2023']) {
+    await mkdir(join(runtime, name), { recursive: true })
+    await writeFile(join(runtime, name, 'asset'), name)
+  }
+  await writeFile(join(runtime, 'libGLESv2.so'), 'graphics')
+  await writeFile(join(runtime, 'chromium.bin'), 'browser', { mode: 0o700 })
+  return { directory, source, runtime, unpack: assert.fail, fallback: assert.fail }
+}
+
+test('pre-expanded runtime runs in place with fonts and libraries at their expected paths', async t => {
+  const paths = await packaged(t)
+  assert.equal(await journeyExecutable(paths), join(paths.runtime, 'chromium.bin'))
+  assert.deepEqual((await readdir(paths.directory)).sort(), ['.journey', 'al2023', 'fonts'])
+  for (const name of ['fonts', 'al2023']) {
+    assert.equal(await readFile(join(paths.directory, name, 'asset'), 'utf8'), name)
+  }
+})
+
+test('stripped executable mode gets a private copy beside graphics libraries', async t => {
+  const paths = await packaged(t)
+  const original = join(paths.runtime, 'chromium.bin')
+  await chmod(original, 0o444)
+  const exe = await journeyExecutable(paths)
+  assert.notEqual(exe, original)
+  assert.equal((await stat(exe)).mode & 0o777, 0o700)
+  assert.equal((await stat(original)).mode & 0o777, 0o444)
+  assert.equal(await readFile(join(exe, '..', 'libGLESv2.so'), 'utf8'), 'graphics')
+})
+
+test('broken pre-expanded runtime cannot silently use the previous executable', async t => {
+  const paths = await packaged(t)
+  await writeFile(paths.source, 'stale')
+  await rm(join(paths.runtime, 'fonts'), { recursive: true })
+  await assert.rejects(journeyExecutable(paths), { code: 'ENOENT' })
+})
+
 if (process.platform === 'linux' && process.arch === 'x64') {
   test('Linux smoke: launch the packaged binary without falling back to Brotli', async t => {
     const { existsSync } = await import('node:fs')
-    const source = join(process.cwd(), '.journey', 'chromium.bin')
-    if (!existsSync(source)) return t.skip('Run node scripts/prepare-journey.mjs first')
+    const runtime = join(process.cwd(), '.journey', 'runtime')
+    if (!existsSync(runtime)) return t.skip('Run node scripts/prepare-journey.mjs first')
     const { default: chromium } = await import('@sparticuz/chromium')
     const { default: puppeteer } = await import('puppeteer-core')
-    const executablePath = await journeyExecutable({ source, fallback: assert.fail })
+    const executablePath = await journeyExecutable({ runtime, unpack: assert.fail, fallback: assert.fail })
     const browser = await puppeteer.launch({ executablePath, args: chromium.args, headless: true })
     t.after(() => browser.close())
     const page = await browser.newPage()

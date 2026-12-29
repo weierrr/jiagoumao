@@ -1,7 +1,8 @@
 // Optional server-only artifact. Never write browser binaries to public/ or dist/.
+import { inflate } from '@sparticuz/chromium'
 import { randomUUID } from 'node:crypto'
 import { createReadStream, createWriteStream } from 'node:fs'
-import { mkdir, open, rename, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, open, rename, rm, stat } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { pipeline } from 'node:stream/promises'
 import { fileURLToPath } from 'node:url'
@@ -29,7 +30,27 @@ export async function prepareJourney(source, destination) {
   }
 }
 
+// Only the build CLI redirects the library's extraction directory. Keep the
+// runtime and original .br files outside Vite's public asset tree.
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const binary = fileURLToPath(new URL('../bin/chromium.br', import.meta.resolve('@sparticuz/chromium')))
-  await prepareJourney(binary, join(process.cwd(), '.journey', 'chromium.bin'))
+  const bin = fileURLToPath(new URL('../bin/', import.meta.resolve('@sparticuz/chromium')))
+  const root = join(process.cwd(), '.journey')
+  await mkdir(root, { recursive: true })
+  const staging = await mkdtemp(join(root, 'build-'))
+  process.env.TMPDIR = staging
+  try {
+    await prepareJourney(join(bin, 'chromium.br'), join(staging, 'chromium.bin'))
+    for (const name of ['fonts', 'swiftshader', 'al2023']) await inflate(join(bin, name + '.tar.br'))
+    for (const name of ['fonts/fonts.conf', 'fonts/fonts/Open_Sans/OpenSans-Regular.ttf',
+      'al2023/lib/libnss3.so', 'libGLESv2.so', 'libEGL.so', 'libvk_swiftshader.so',
+      'libvulkan.so.1', 'vk_swiftshader_icd.json']) {
+      const file = await stat(join(staging, name))
+      if (!file.isFile() || !file.size) throw new Error('Invalid Chromium asset: ' + name)
+    }
+    const destination = join(root, 'runtime')
+    await rm(destination, { recursive: true, force: true })
+    await rename(staging, destination)
+  } finally {
+    await rm(staging, { recursive: true, force: true })
+  }
 }
