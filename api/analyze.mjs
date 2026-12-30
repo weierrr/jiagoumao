@@ -1,3 +1,4 @@
+import { StoreLimit, optionalPage } from '../lib/store-limit.mjs'
 import { merchandiseProducts } from '../lib/product-sampling.mjs'
 import { storeProfile } from '../lib/store-profile.mjs'
 import { lookup } from 'node:dns/promises'
@@ -48,7 +49,7 @@ function evidenceSnippet(source, pattern) {
   return text.slice(Math.max(0, index - 70), Math.min(text.length, index + found[0].length + 130))
 }
 const isPrivate = ip => ip === '::1' || ip === '::' || /^((10\.)|(127\.)|(192\.168\.)|(169\.254\.)|(172\.(1[6-9]|2\d|3[01])\.))/.test(ip)
-async function safeFetch(input, accept='text/html,application/json') { const url=new URL(input); const records=await lookup(url.hostname,{all:true}); if(!records.length || records.some(x=>isPrivate(x.address))) throw new Error('目标地址不可访问'); const response=await fetch(url,{headers:{accept,'user-agent':'AddToCartCat/0.1'},signal:AbortSignal.timeout(12000)}); if(!response.ok) throw new Error(`目标站点返回 ${response.status}`); const body=await response.text(); if(body.length>MAX_BYTES) throw new Error('页面体积超过分析限制'); return {url,body} }
+async function safeFetch(input, accept='text/html,application/json') { const url=new URL(input); const records=await lookup(url.hostname,{all:true}); if(!records.length || records.some(x=>isPrivate(x.address))) throw new Error('目标地址不可访问'); const response=await fetch(url,{headers:{accept,'user-agent':'AddToCartCat/0.1'},signal:AbortSignal.timeout(12000)}); if(response.status===429) throw new StoreLimit(response); if(!response.ok) throw new Error(`目标站点返回 ${response.status}`); const body=await response.text(); if(body.length>MAX_BYTES) throw new Error('页面体积超过分析限制'); return {url,body} }
 const money = value => Number(value || 0) / 100
 const absoluteImage = image => typeof image === 'string' ? (image.startsWith('//') ? `https:${image}` : image) : image?.src || ''
 function productRecord(raw, context, index=0) { const variants=raw.variants||[]; const first=variants[0]||{}; const price=raw.price!=null?money(raw.price):Number(first.price||0); const compare=raw.compare_at_price!=null?money(raw.compare_at_price):Number(first.compare_at_price||0); const options=(raw.options||[]).map(o=>typeof o==='string'?o:`${o.name}: ${(o.values||[]).slice(0,4).join(' / ')}`); return {id:`live-${raw.id||index}`,brand:raw.vendor||context.name,store:context.domain,name:raw.title,price,compareAt:compare>price?compare:null,rating:null,reviews:0,category:raw.product_type||'真实店铺',country:'公开页面未提供',imageUrl:absoluteImage(raw.featured_image||raw.image||raw.images?.[0]),image:'linear-gradient(145deg,#f7f7f7,#e8e8e8)',trend:null,updated:'刚刚',confidence:98,description:plainText(raw.body_html||raw.description).slice(0,500)||'公开商品数据未提供描述。',sourceType:'live',sourceUrl:context.url,sellingPoints:options.length?options.slice(0,4):['商品标题、价格与变体来自公开 Shopify 数据'],specs:{'商品类型':raw.product_type||'未公开','供应商品牌':raw.vendor||context.name,'变体数量':`${variants.length||1}`,'可选项':options.join('；')||'未公开','商品 Handle':raw.handle||'未公开'},storeId:context.storeId} }
@@ -64,16 +65,19 @@ async function analyzeShopify(input) {
   let rawProducts = []
   const productMatch = requested.pathname.match(/\/products\/([^/?#]+)/)
   const productSource = productMatch ? `${requested.origin}/products/${productMatch[1]}.js` : `${requested.origin}/products.json?limit=50`
-  const result = await safeFetch(productSource, 'application/json,text/plain')
+  const result = await safeFetch(productSource, 'application/json,text/plain').catch(error => {
+    if (error instanceof StoreLimit && !productMatch) error.catalog(plainText(html))
+    throw error
+  })
   rawProducts = productMatch ? [JSON.parse(result.body)] : JSON.parse(result.body).products || []
   if (!rawProducts.length) throw new Error('公开商品目录中没有可读取商品')
-  const cartFetch = await safeFetch(`${requested.origin}/cart${previewQuery}`).catch(() => null)
+  const cartFetch = await safeFetch(`${requested.origin}/cart${previewQuery}`).catch(optionalPage)
   const cartHtml = cartFetch?.body || ''
   const representativeHandle = merchandiseProducts(rawProducts).find(product => product.handle)?.handle
   const representativeUrl = productMatch
     ? requested.href
     : (representativeHandle ? `${requested.origin}/products/${representativeHandle}${previewQuery}` : '')
-  const productFetch = representativeUrl ? await safeFetch(representativeUrl).catch(() => null) : null
+  const productFetch = representativeUrl ? await safeFetch(representativeUrl).catch(optionalPage) : null
   const productHtml = productFetch?.body || ''
   const observableText = `${html} ${productHtml} ${cartHtml}`
   const scanTargets = [
@@ -177,6 +181,10 @@ export default async function handler(req, res) {
     }
     return res.status(200).json(await analyzeShopify(input))
   } catch (error) {
+    if (error instanceof StoreLimit) {
+      res.setHeader?.('Retry-After', String(error.retryAfter))
+      return res.status(429).json(error.data)
+    }
     return res.status(422).json({ error: error.message || '分析失败' })
   }
 }

@@ -1,3 +1,4 @@
+import { StoreLimit, optionalPage } from './lib/store-limit.mjs'
 import { merchandiseProducts } from './lib/product-sampling.mjs'
 import { storeProfile } from './lib/store-profile.mjs'
 import http from 'node:http'
@@ -156,6 +157,7 @@ async function safeFetch(input, accept = 'text/html,application/json') {
       url = await validatePublicUrl(new URL(location, url).href)
       continue
     }
+    if (response.status === 429) throw new StoreLimit(response)
     if (!response.ok) throw new Error(`目标站点返回 ${response.status}`)
     const length = Number(response.headers.get('content-length') || 0)
     if (length > MAX_BYTES) throw new Error('页面体积超过分析限制')
@@ -237,12 +239,13 @@ export async function analyzeShopify(input) {
       rawProducts = JSON.parse(result.body).products || []
     }
   } catch (error) {
+    if (error instanceof StoreLimit) throw productMatch ? error : error.catalog(plainText(html))
     if (productMatch) throw new Error(`商品公开接口读取失败：${error.message}`)
     throw new Error(`店铺商品目录不可公开读取：${error.message}`)
   }
   if (!rawProducts.length) throw new Error('公开商品目录中没有可读取商品')
-  const cart = await safeFetch(`${requested.origin}/cart`, 'text/html,application/xhtml+xml').catch(() => ({ body:'' }))
-  const productPage = productMatch ? html : await safeFetch(`${requested.origin}/products/${merchandiseProducts(rawProducts)[0]?.handle || ''}`, 'text/html,application/xhtml+xml').catch(() => ({ body:'' }))
+  const cart = await safeFetch(`${requested.origin}/cart`, 'text/html,application/xhtml+xml').catch(optionalPage)
+  const productPage = productMatch ? html : await safeFetch(`${requested.origin}/products/${merchandiseProducts(rawProducts)[0]?.handle || ''}`, 'text/html,application/xhtml+xml').catch(optionalPage)
   const observableText = `${html}\n${productPage.body || ''}\n${cart.body || ''}`
   const apps = APP_SIGNALS.filter(([,pattern]) => pattern.test(observableText)).map(([name]) => name)
   const upsell = buildUpsellReport(detectUpsellStrategies(observableText), rawProducts.length)
@@ -285,7 +288,13 @@ const server = http.createServer(async (req, res) => {
       const input = new URL(req.url, `http://${req.headers.host}`).searchParams.get('url')
       if (!input || input.length > 2048) return sendJson(res, 400, { error:'请输入有效的 Shopify 店铺或商品 URL' })
       sendJson(res, 200, await analyzeShopify(input))
-    } catch (error) { sendJson(res, 422, { error:error.message || '分析失败' }) }
+    } catch (error) {
+      if (error instanceof StoreLimit) {
+        res.setHeader('Retry-After', String(error.retryAfter))
+        return sendJson(res, 429, error.data)
+      }
+      sendJson(res, 422, { error:error.message || '分析失败' })
+    }
     return
   }
   if (vite) return vite.middlewares(req,res,()=>{ res.statusCode=404; res.end('Not found') })
