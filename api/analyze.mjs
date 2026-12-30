@@ -16,7 +16,7 @@ const UPSELL_RULES = [
   ['subscription','订阅省钱','复购与客单',[/subscribe|subscription|save \d+%|订阅|定期购/i]], ['product-recs','商品相关推荐','交叉销售',[/you may also like|related products|recommended for you|推荐商品|猜你喜欢/i]],
   ['frequently-bought','经常一起购买','交叉销售',[/frequently bought together|often bought together|pairs well with|经常一起购买|一起买/i]], ['cart-drawer','购物车抽屉 / 加购后推荐','购物车转化',[/cart drawer|quick cart|mini cart|购物车抽屉|继续购物/i]],
   ['gift-threshold','满额赠品','门槛激励',[/free gift|gift with purchase|gift on orders|赠品|满赠/i]], ['upsell-upgrade','高配版本升级','价格升级',[/premium|pro version|upgrade|best value|旗舰|升级版|高配/i]],
-  ['social-proof','评价 / 社会证明','信任增强',[/reviews?|rating|customer(s)? say|评价|评论|用户说/i]], ['discount-code','优惠码 / 首单优惠','价格激励',[/discount code|promo code|first order|welcome offer|优惠码|首单|新人优惠/i]],
+  ['social-proof','评价 / 社会证明','信任增强',[/reviews?|rating|customers? say|评价|评论|用户说/i]], ['discount-code','优惠码 / 首单优惠','价格激励',[/discount code|promo code|first order|welcome offer|优惠码|首单|新人优惠/i]],
   ['free-gift-card','礼品卡 / 礼赠场景','场景销售',[/gift card|gifting|礼品卡|送礼/i]],
   ['cart-progress','购物车进度条','购物车转化',[/spend \$?\d+ more|add \$?\d+|progress bar|还差|再加购/i]], ['cart-upsell','购物车一键加购','购物车转化',[/one[- ]click add|add this|一键加购|顺手加购/i]],
   ['post-purchase','购买后追加销售','售后增长',[/post[- ]purchase|thank you page|order status upsell|购买后|感谢页追加|订单状态页/i]], ['checkout-upsell','结账页追加购买','结账转化',[/checkout upsell|checkout offer|order bump|checkout extension|结账追加|订单加购/i]],
@@ -24,7 +24,7 @@ const UPSELL_RULES = [
   ['limited-time','限时促销倒计时','紧迫感',[/countdown|ends in|limited time|limited offer|倒计时|限时|仅剩/i]], ['low-stock','库存稀缺提示','紧迫感',[/only \d+ left|low stock|almost gone|库存紧张|仅剩 \d+|售罄风险/i]],
   ['membership','会员 / 积分加购激励','会员增长',[/rewards?|loyalty|points|member price|积分|会员价|奖励计划/i]], ['free-returns','退换货保障降低升级阻力','信任增强',[/free returns|easy returns|money back|guarantee|免费退换|无忧退换|保障/i]],
   ['gift-wrap','礼盒 / 加价包装','场景销售',[/gift wrap|gift packaging|add a gift|礼盒|礼品包装|加价包装/i]], ['personalization','个性化定制加价','价格升级',[/personaliz|customiz|engraving|monogram|个性化|定制|刻字/i]],
-  ['quiz-recommendation','问答式商品推荐','导购转化',[/product quiz|find your (match|perfect|ideal)|which .* for you|take the quiz|测验|帮你选择|适合你的/i]], ['social-share','分享 / 邀请奖励','会员增长',[/refer a friend|referral|share and save|邀请好友|分享得|推荐奖励/i]],
+  ['quiz-recommendation','问答式商品推荐','导购转化',[/product quiz|find your match|find your perfect|find your ideal|which .* for you|take the quiz|测验|帮你选择|适合你的/i]], ['social-share','分享 / 邀请奖励','会员增长',[/refer a friend|referral|share and save|邀请好友|分享得|推荐奖励/i]],
   ['landing-bundle','场景落地页组合','组合销售',[/shop the look|complete the look|starter kit|routine|入门套装|完整搭配|场景套装/i]], ['back-in-stock','补货提醒带回购推荐','复购与客单',[/back in stock|notify me|restock|到货通知|补货提醒/i]]
 ]
 const plainText = html => String(html || '').replace(/<script[\s\S]*?<\/script>/gi,' ').replace(/<style[\s\S]*?<\/style>/gi,' ').replace(/<[^>]+>/g,' ').replace(/&nbsp;|&#160;/g,' ').replace(/&amp;/g,'&').replace(/&quot;/g,'"').replace(/&#39;/g,"'").replace(/\s+/g,' ').trim()
@@ -42,6 +42,56 @@ const CONVERSION_RULES = [
   ['CVR-11','移动端存在布局风险','移动端体验','首页 → 结账','medium',[/overflow-x|viewport|横向滚动|布局/i], '用真实手机尺寸复测图片、弹窗、变体和结账入口，修复横向溢出与布局跳动。',['移动端加购率','页面错误率']],
   ['CVR-12','页面性能存在风险','Trust & Performance','首页 → 结账','medium',[/lazyload|preload|web-vitals|performance|loading/i], '优先压缩首屏图片和第三方脚本，并复测交互响应与布局稳定性。',['LCP','INP','页面错误率']]
 ]
+// A missing literal fragment rules out a match. Hash collisions only cost an
+// extra regex test. Fold ASCII case in both the prefix index and the HTML.
+// The indexed prefixes contain only English letters, spaces and CJK text.
+const alphabet = new Uint16Array(65536)
+for (let i=1; i<=26; i++) alphabet[64+i] = alphabet[96+i] = i
+alphabet[32] = 27
+for (let i=0x4e00; i<=0x9fff; i++) alphabet[i] = i
+function fragment(a, b, c) {
+  return a > 127 || b > 127 || c > 127 ? 32768 + (((a*31+b)*31+c) & 32767) : (a<<10)|(b<<5)|c
+}
+const fragments = new Map()
+for (const p of [...APP_SIGNALS.map(([, p]) => p), ...UPSELL_RULES.flatMap(rule => rule[3])]) {
+  // Only flat alternatives with mandatory literal prefixes are eligible.
+  if (p.flags !== 'i' || /[()]/.test(p.source) || p.source.includes('\\|') || /\[[^\]]*\|/.test(p.source)) continue
+  const choices = p.source.split('|').map(branch => {
+    const prefix = branch.match(/^[a-zA-Z \u4e00-\u9fff]+/)?.[0] || ''
+    const word = /[?*{]/.test(branch.charAt(prefix.length)) ? prefix.slice(0, -1) : prefix
+    const codes = Array.from(word, c => alphabet[c.charCodeAt(0)])
+    if (codes.length === 2 && codes[1] > 127) return [fragment(0, codes[0], codes[1])]
+    return codes.slice(2).map((c,i) => fragment(codes[i], codes[i+1], c))
+  })
+  if (choices.every(keys => keys.length)) fragments.set(p, choices)
+}
+function rawMatcher(text, enabled) {
+  if (!enabled || text.length < 16384) return p => p.exec(text)
+  // Reverse traversal records the first occurrence plus one (zero means absent).
+  const first = new Uint32Array(65536)
+  let b=0, c=0
+  for (let i=text.length-1; i>=0; i--) {
+    const a = alphabet[text.charCodeAt(i)]
+    if (b > 127) first[fragment(0,a,b)] = i+1
+    first[fragment(a,b,c)] = i+1
+    c=b
+    b=a
+  }
+  return pattern => {
+    const choices = fragments.get(pattern)
+    if (!choices) return pattern.exec(text)
+    let start = text.length
+    for (const keys of choices) {
+      if (!keys.every(key => first[key])) continue
+      // A match at x needs fragment i at x+i. Use the earliest bound
+      // across alternatives and let the original regex choose the evidence.
+      const bound = Math.max(...keys.map((key,i) => first[key]-i-1))
+      start = Math.min(start, bound)
+    }
+    return start === text.length ? null : pattern.exec(text.slice(start))
+  }
+}
+
 function evidenceSnippet(source, pattern) {
   const text = plainText(source)
   const found = text.match(pattern)
@@ -54,7 +104,7 @@ async function safeFetch(input, accept='text/html,application/json') { const url
 const money = value => Number(value || 0) / 100
 const absoluteImage = image => typeof image === 'string' ? (image.startsWith('//') ? `https:${image}` : image) : image?.src || ''
 function productRecord(raw, context, index=0) { const variants=raw.variants||[]; const first=variants[0]||{}; const price=raw.price!=null?money(raw.price):Number(first.price||0); const compare=raw.compare_at_price!=null?money(raw.compare_at_price):Number(first.compare_at_price||0); const options=(raw.options||[]).map(o=>typeof o==='string'?o:`${o.name}: ${(o.values||[]).slice(0,4).join(' / ')}`); return {id:`live-${raw.id||index}`,brand:raw.vendor||context.name,store:context.domain,name:raw.title,price,compareAt:compare>price?compare:null,rating:null,reviews:0,category:raw.product_type||'真实店铺',country:'公开页面未提供',imageUrl:absoluteImage(raw.featured_image||raw.image||raw.images?.[0]),image:'linear-gradient(145deg,#f7f7f7,#e8e8e8)',trend:null,updated:'刚刚',confidence:98,description:plainText(raw.body_html||raw.description).slice(0,500)||'公开商品数据未提供描述。',sourceType:'live',sourceUrl:context.url,sellingPoints:options.length?options.slice(0,4):['商品标题、价格与变体来自公开 Shopify 数据'],specs:{'商品类型':raw.product_type||'未公开','供应商品牌':raw.vendor||context.name,'变体数量':`${variants.length||1}`,'可选项':options.join('；')||'未公开','商品 Handle':raw.handle||'未公开'},storeId:context.storeId} }
-async function analyzeShopify(input, read = safeFetch) {
+async function analyzeShopify(input, read = safeFetch, reportOnly = false) {
   const requested = new URL(input)
   const previewTheme = requested.searchParams.get('preview_theme_id')
   const previewQuery = previewTheme && /^\d+$/.test(previewTheme) ? `?preview_theme_id=${previewTheme}` : ''
@@ -105,14 +155,18 @@ async function analyzeShopify(input, read = safeFetch) {
     { label: '商品页', url: productFetch?.url?.href || representativeUrl, text: plainText(productHtml), raw: productHtml },
     { label: '购物车页', url: cartFetch?.url?.href || `${requested.origin}/cart`, text: plainText(cartHtml), raw: cartHtml }
   ]
-  const scannedText = plainText(observableText)
+  const raw = rawMatcher(observableText, reportOnly)
   const strategies = UPSELL_RULES.map(([id, name, group, patterns]) => {
     const visibleTarget = scanTargets.find(target => target.text && patterns.some(p => p.test(target.text)))
     const visibleMatch = visibleTarget ? patterns.find(p => p.test(visibleTarget.text)) : null
-    const rawMatch = visibleMatch || patterns.find(p => p.test(observableText))
-    const keywordSource = visibleMatch ? visibleTarget.text : observableText
-    const match = rawMatch
-    const keyword = match ? (keywordSource.match(match)?.[0] || '').replace(/\s+/g, ' ').slice(0, 44) : ''
+    let match = visibleMatch && visibleMatch.exec(visibleTarget.text)
+    if (!match) {
+      for (const pattern of patterns) {
+        match = raw(pattern)
+        if (match) break
+      }
+    }
+    const keyword = match ? match[0].replace(/\s+/g, ' ').slice(0, 44) : ''
     const snippet = visibleMatch ? evidenceSnippet(visibleTarget.text, visibleMatch) : ''
     const evidenceText = visibleMatch
       ? `${visibleTarget.label}命中「${keyword}」：${snippet || '公开页面出现相关策略信号'}`
@@ -165,7 +219,7 @@ async function analyzeShopify(input, read = safeFetch) {
     category: [...new Set(rawProducts.map(p => p.product_type).filter(Boolean))].slice(0, 3).join(' / ') || '未公开',
     founded: '未公开',
     theme: /cdn\.shopify\.com|Shopify\.shop/i.test(html) ? 'Shopify 主题（名称未公开）' : '未识别',
-    apps: APP_SIGNALS.filter(([, p]) => p.test(observableText)).map(([n]) => n),
+    apps: APP_SIGNALS.filter(([, p]) => raw(p)).map(([n]) => n),
     traffic: '—', trafficChange: null, channels: [],
     description: `${title} 的公开 Shopify 店铺资料。`,
     confidence: 96, sourceType: 'live', sourceUrl: home.url.href, productSource,
@@ -189,6 +243,7 @@ async function analyzeShopify(input, read = safeFetch) {
   if (profile.description) store.description = profile.description
   if (profile.currency) store.currency = profile.currency
   if (profile.themeName) store.theme = profile.themeName
+  if (reportOnly) return { store }
   const context = { name: title, domain: store.domain, url: productSource, storeId }
   return { mode: productMatch ? 'product' : 'store', products: rawProducts.slice(0, 50).map((p, i) => productRecord(p, context, i)), store, upsell: store.upsell, conversion: store.conversion }
 }
@@ -200,7 +255,10 @@ export default async function handler(req, res) {
       return res.status(400).json({ error: '请输入有效的 Shopify 店铺或商品 URL' })
     }
     if (req.query.mode === 'combined' && /^https:\/\/[a-z0-9.-]+$/.test(input)) {
-      const [status, data] = await resumableScan(input, req.headers?.['x-checkup-resume'], analyzeShopify, safeFetch)
+      const scan = req.query.view === 'checkup'
+        ? (url, read) => analyzeShopify(url, read, true)
+        : analyzeShopify
+      const [status, data] = await resumableScan(input, req.headers?.['x-checkup-resume'], scan, safeFetch)
       res.setHeader?.('Cache-Control', 'private, no-store')
       if (status === 429) res.setHeader?.('Retry-After', String(data.retryAfter))
       return res.status(status).json(data)
