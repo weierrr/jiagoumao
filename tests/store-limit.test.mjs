@@ -37,3 +37,37 @@ test('both analysis entry points stop at the catalog and keep homepage hints', a
   await assert.rejects(analyzeShopify(url),err=>err instanceof StoreLimit&&err.retryAfter===65&&err.data.homeSignals.join()==='shipping')
   assert.deepEqual(paths,['/','/products.json','/','/products.json'])
 })
+
+test('partial reports only expose evidence from successful reads, even without a checkpoint', async t => {
+  const {default:dns}=await import('node:dns/promises')
+  const {syncBuiltinESMExports}=await import('node:module')
+  const lookup=t.mock.method(dns,'lookup',async()=>[{address:'192.0.2.10',family:4}])
+  syncBuiltinESMExports()
+  t.after(()=>{lookup.mock.restore();syncBuiltinESMExports()})
+  let blocked
+  t.mock.method(globalThis,'fetch',async url=>{
+    if(url.pathname===blocked)return new Response('private',{status:429,headers:{'Retry-After':'800'}})
+    if(url.pathname==='/products.json')return Response.json({products:[{handle:'lamp',title:'Lamp',body_html:'private',variants:[{price:'25.50'}]}]})
+    if(url.pathname==='/cart')return new Response('Judge.me private')
+    return new Response('<main class="shopify-section">Klaviyo</main><script>Shopify.theme = {"name":"Dawn"}; Shopify.currency = {"active":"USD"};</script>')
+  })
+  const {default:handler}=await import('../api/analyze.mjs')
+  for(const [path,stage] of [['/',null],['/products.json','catalog'],['/cart','cart'],['/products/lamp','product']]){
+    blocked=path
+    const result=await handler({query:{mode:'combined',url:'https://fixture.example.com'}},{
+      status(code){assert.equal(code,429);return this}, json(data){return data}
+    })
+    assert(!result.resume&&!result.store&&!JSON.stringify(result).includes('private'))
+    if(!stage){assert(!result.partial);continue}
+    const p=result.partial
+    assert.equal(p.stage,stage)
+    assert.equal(p.theme,'Dawn')
+    assert.equal(p.cartRead,stage==='product')
+    assert.deepEqual(p.apps,stage==='product'?['Klaviyo','Judge.me']:['Klaviyo'])
+    if(stage==='catalog'){assert(!('products' in p));continue}
+    assert.equal(p.products,1)
+    assert.deepEqual(p.samples,[{title:'Lamp',price:25.5}])
+    assert.deepEqual(p.priceRange,{min:25.5,max:25.5})
+    assert.equal(p.currency,'USD')
+  }
+})

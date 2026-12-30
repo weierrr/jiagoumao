@@ -64,21 +64,40 @@ async function analyzeShopify(input, read = safeFetch) {
   const title = plainText((html.match(/<title[^>]*>([\s\S]*?)<\/title>/i) || [, ''])[1]).split(/[|–—-]/)[0].trim() || requested.hostname.replace(/^www\./, '')
   const storeId = `live-store-${requested.hostname.replace(/\W/g, '-')}`
   let rawProducts = []
+  // Report only already fetched public fields. Do not infer missing strategies from incomplete HTML.
+  function limited(error, stage, cart) {
+    if (error instanceof StoreLimit && !productMatch) {
+      if (stage === 'catalog') error.catalog(plainText(html))
+      const profile = storeProfile(html, rawProducts, home.url.href, productSource)
+      const text = html + ' ' + (cart?.body || '')
+      error.data.partial = {
+        stage, cartRead: Boolean(cart?.url),
+        theme: typeof profile.themeName === 'string' ? profile.themeName.slice(0, 80) : '',
+        apps: APP_SIGNALS.filter(([, pattern]) => pattern.test(text)).map(([name]) => name),
+        ...(rawProducts.length ? {
+          products: rawProducts.length, currency: profile.currency, priceRange: profile.priceRange,
+          samples: merchandiseProducts(rawProducts).slice(0, 3).map(p => ({
+            title: typeof p.title === 'string' ? p.title.slice(0, 100) : '',
+            price: /^\d+(?:\.\d+)?$/.test(String(p.variants?.[0]?.price)) ? Number(p.variants[0].price) : null
+          }))
+        } : {})
+      }
+    }
+    if (stage === 'catalog') throw error
+    return optionalPage(error)
+  }
   const productMatch = requested.pathname.match(/\/products\/([^/?#]+)/)
   const productSource = productMatch ? `${requested.origin}/products/${productMatch[1]}.js` : `${requested.origin}/products.json?limit=50`
-  const result = await read(productSource, 'application/json,text/plain').catch(error => {
-    if (error instanceof StoreLimit && !productMatch) error.catalog(plainText(html))
-    throw error
-  })
+  const result = await read(productSource, 'application/json,text/plain').catch(error => limited(error, 'catalog'))
   rawProducts = productMatch ? [JSON.parse(result.body)] : JSON.parse(result.body).products || []
   if (!rawProducts.length) throw new Error('公开商品目录中没有可读取商品')
-  const cartFetch = await read(`${requested.origin}/cart${previewQuery}`).catch(optionalPage)
+  const cartFetch = await read(`${requested.origin}/cart${previewQuery}`).catch(error => limited(error, 'cart'))
   const cartHtml = cartFetch?.body || ''
   const representativeHandle = merchandiseProducts(rawProducts).find(product => product.handle)?.handle
   const representativeUrl = productMatch
     ? requested.href
     : (representativeHandle ? `${requested.origin}/products/${representativeHandle}${previewQuery}` : '')
-  const productFetch = representativeUrl ? await read(representativeUrl).catch(optionalPage) : null
+  const productFetch = representativeUrl ? await read(representativeUrl).catch(error => limited(error, 'product', cartFetch)) : null
   const productHtml = productFetch?.body || ''
   const observableText = `${html} ${productHtml} ${cartHtml}`
   const scanTargets = [
