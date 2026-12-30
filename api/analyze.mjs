@@ -1,3 +1,4 @@
+import { resumableScan } from '../lib/scan-resume.mjs'
 import { StoreLimit, optionalPage } from '../lib/store-limit.mjs'
 import { merchandiseProducts } from '../lib/product-sampling.mjs'
 import { storeProfile } from '../lib/store-profile.mjs'
@@ -53,11 +54,11 @@ async function safeFetch(input, accept='text/html,application/json') { const url
 const money = value => Number(value || 0) / 100
 const absoluteImage = image => typeof image === 'string' ? (image.startsWith('//') ? `https:${image}` : image) : image?.src || ''
 function productRecord(raw, context, index=0) { const variants=raw.variants||[]; const first=variants[0]||{}; const price=raw.price!=null?money(raw.price):Number(first.price||0); const compare=raw.compare_at_price!=null?money(raw.compare_at_price):Number(first.compare_at_price||0); const options=(raw.options||[]).map(o=>typeof o==='string'?o:`${o.name}: ${(o.values||[]).slice(0,4).join(' / ')}`); return {id:`live-${raw.id||index}`,brand:raw.vendor||context.name,store:context.domain,name:raw.title,price,compareAt:compare>price?compare:null,rating:null,reviews:0,category:raw.product_type||'真实店铺',country:'公开页面未提供',imageUrl:absoluteImage(raw.featured_image||raw.image||raw.images?.[0]),image:'linear-gradient(145deg,#f7f7f7,#e8e8e8)',trend:null,updated:'刚刚',confidence:98,description:plainText(raw.body_html||raw.description).slice(0,500)||'公开商品数据未提供描述。',sourceType:'live',sourceUrl:context.url,sellingPoints:options.length?options.slice(0,4):['商品标题、价格与变体来自公开 Shopify 数据'],specs:{'商品类型':raw.product_type||'未公开','供应商品牌':raw.vendor||context.name,'变体数量':`${variants.length||1}`,'可选项':options.join('；')||'未公开','商品 Handle':raw.handle||'未公开'},storeId:context.storeId} }
-async function analyzeShopify(input) {
+async function analyzeShopify(input, read = safeFetch) {
   const requested = new URL(input)
   const previewTheme = requested.searchParams.get('preview_theme_id')
   const previewQuery = previewTheme && /^\d+$/.test(previewTheme) ? `?preview_theme_id=${previewTheme}` : ''
-  const home = await safeFetch(`${requested.origin}/${previewQuery}`)
+  const home = await read(`${requested.origin}/${previewQuery}`)
   const html = home.body
   if (!/cdn\.shopify\.com|Shopify\.shop|shopify-section|myshopify\.com/i.test(html)) throw new Error('未在该网站检测到 Shopify 信号')
   const title = plainText((html.match(/<title[^>]*>([\s\S]*?)<\/title>/i) || [, ''])[1]).split(/[|–—-]/)[0].trim() || requested.hostname.replace(/^www\./, '')
@@ -65,19 +66,19 @@ async function analyzeShopify(input) {
   let rawProducts = []
   const productMatch = requested.pathname.match(/\/products\/([^/?#]+)/)
   const productSource = productMatch ? `${requested.origin}/products/${productMatch[1]}.js` : `${requested.origin}/products.json?limit=50`
-  const result = await safeFetch(productSource, 'application/json,text/plain').catch(error => {
+  const result = await read(productSource, 'application/json,text/plain').catch(error => {
     if (error instanceof StoreLimit && !productMatch) error.catalog(plainText(html))
     throw error
   })
   rawProducts = productMatch ? [JSON.parse(result.body)] : JSON.parse(result.body).products || []
   if (!rawProducts.length) throw new Error('公开商品目录中没有可读取商品')
-  const cartFetch = await safeFetch(`${requested.origin}/cart${previewQuery}`).catch(optionalPage)
+  const cartFetch = await read(`${requested.origin}/cart${previewQuery}`).catch(optionalPage)
   const cartHtml = cartFetch?.body || ''
   const representativeHandle = merchandiseProducts(rawProducts).find(product => product.handle)?.handle
   const representativeUrl = productMatch
     ? requested.href
     : (representativeHandle ? `${requested.origin}/products/${representativeHandle}${previewQuery}` : '')
-  const productFetch = representativeUrl ? await safeFetch(representativeUrl).catch(optionalPage) : null
+  const productFetch = representativeUrl ? await read(representativeUrl).catch(optionalPage) : null
   const productHtml = productFetch?.body || ''
   const observableText = `${html} ${productHtml} ${cartHtml}`
   const scanTargets = [
@@ -178,6 +179,12 @@ export default async function handler(req, res) {
     const input = Array.isArray(req.query?.url) ? req.query.url[0] : req.query?.url
     if (!input || input.length > 2048) {
       return res.status(400).json({ error: '请输入有效的 Shopify 店铺或商品 URL' })
+    }
+    if (req.query.mode === 'combined' && /^https:\/\/[a-z0-9.-]+$/.test(input)) {
+      const [status, data] = await resumableScan(input, req.headers?.['x-checkup-resume'], analyzeShopify, safeFetch)
+      res.setHeader?.('Cache-Control', 'private, no-store')
+      if (status === 429) res.setHeader?.('Retry-After', String(data.retryAfter))
+      return res.status(status).json(data)
     }
     return res.status(200).json(await analyzeShopify(input))
   } catch (error) {
